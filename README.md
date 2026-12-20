@@ -1,66 +1,163 @@
-# FinTech Credit Risk, Interest Pricing & Customer Segmentation Engine (ACM 465)
+# FinTech Credit Pricing & Default Risk System (ACM 465 · Artificial Intelligence)
 
-An end-to-end data engineering, NLP, and machine learning pipeline built on the Kaggle Lending Club dataset (`accepted_2007_to_2018Q4.csv`) to predict loan defaults, price fair interest rates, and segment borrower risk profiles.
+An end-to-end, leakage-controlled machine learning pipeline built on **50,000 real resolved Lending Club loans (2007–2016)** to predict historical interest rates, flag credit default risk under severe class imbalance, explore unsupervised borrower profiles, audit TF-IDF RAG retrieval failure modes, and evaluate model fairness under a **Responsible AI** framework.
 
----
-
-## Pipeline Architecture & Completed Phases (Weeks 4–10)
-
-### Phase 1 & 2: Data Engineering, Leakage Prevention & NLP (Weeks 4–6)
-
-- **Memory-Safe Ingestion:** Processed a 1.6 GB raw file (2.26M rows) using Pandas `chunksize=100_000` and uniform random sampling (`random_state=42`) to obtain **75,000** resolved loans (`Fully Paid`: 84.79% vs. `Charged Off`: 15.21%) without chronological bias.
-- **Data Leakage Shield:** Stripped all post-origination variables (e.g., `recoveries`, `total_pymnt`, `last_pymnt_d`) so models rely strictly on application-time data.
-- **Regex & Imputation:** Extracted numeric values from text fields (`term`, `emp_length`), consolidated FICO bounds into `fico_avg`, and imputed missing numerical entries using the **median** to resist income outliers.
-- **NLP Feature Engineering:** Applied `TextBlob` sentiment analysis (truncated to first 500 chars for CPU efficiency) on borrower descriptions (`desc`) to generate `desc_sentiment`.
-- **Encoding & Dimensionality Reduction:** Applied One-Hot Encoding (`drop_first=True`) and pruned 728 sparse date/state/zero-variance columns, resulting in a clean **75,000 × 110** numeric matrix (`0` missing values).
+> **Course:** ACM 465 – Artificial Intelligence (Term Project), Yeditepe University  
+> **Author:** Mehmet Eren Yazgan (`20241602005`)  
+> **Decision Scope:** Designed strictly as a **human-in-the-loop decision-support prototype**, not an automated credit approval/rejection engine.
 
 ---
 
-### Phase 3: Default Classification with SMOTE & KNN (Week 7)
+## 1. Problem Statement & System Architecture
 
-Evaluated on a stratified 80/20 split (Test set: 15,000 loans — 12,719 Fully Paid, 2,281 Default). Scaling (`StandardScaler`) and `SMOTE` were applied **strictly on the training split** to prevent data leakage.
+Peer-to-peer (P2P) lending platforms face two coupled origination-time decisions:
+1. **Task A — Historical Interest Rate Pricing (`int_rate`, Regression):** Estimating the interest rate assigned to a loan using strictly pre-pricing application and credit bureau attributes. Underpricing risky loans leads to uncompensated losses; overpricing prime borrowers drives them to competitors.
+2. **Task B — Default Risk Detection (`Is_Default`, Classification):** Flagging borrowers likely to default (`Charged Off`, **15.34%** base rate) while avoiding the *Accuracy Trap* where naive models achieve 84.2% accuracy by catching 0% of defaults.
 
-| Model                          |  Accuracy  | Precision (Class 1) | Recall (Class 1) | F1-Score (Class 1) |  ROC-AUC   |
-| :----------------------------- | :--------: | :-----------------: | :--------------: | :----------------: | :--------: |
-| Baseline KNN (`k=5`, No SMOTE) |   0.8253   |       0.2554        |      0.0776      |       0.1190       |   0.5816   |
-| **SMOTE + KNN (`k=15`, Best)** | **0.4957** |     **0.1912**      |    **0.7168**    |     **0.3018**     | **0.6217** |
-
-- **Key Finding:** Without SMOTE, KNN falls into the accuracy paradox (82.5% accuracy while missing 92.2% of actual defaults). SMOTE boosts default recall by **9.24×** (to 71.7%), though high dimensionality (109 features) limits distance-based precision—establishing a clear baseline for upcoming Deep Learning models.
-
----
-
-### Phase 4: Multiple Regression — Interest Rate Pricing Engine (Week 9)
-
-Predicted `int_rate` using **66 clean application-time features** after dropping 44 leakage/collinear variables (`loan_status`, `installment`, `funded_amnt`, `grade_*`, `sub_grade_*`).
-
-| Model                              |    RMSE    |    MAE     |     R²     |
-| :--------------------------------- | :--------: | :--------: | :--------: |
-| Baseline (Mean)                    |   4.3144   |   3.4702   |  -0.0001   |
-| Multiple Linear Regression         |   2.3598   |   1.8391   |   0.7008   |
-| Ridge Regression (L2, $\alpha=10$) |   2.3598   |   1.8392   |   0.7008   |
-| **Random Forest Regressor**        | **2.1206** | **1.5837** | **0.7584** |
-
-- **Key Finding:** Removing collinear grade/installment features kept OLS stable (matching Ridge). Random Forest captured non-linear pricing interactions, cutting baseline RMSE by **50.8%** and explaining **75.8%** of interest rate variance.
+```text
+Raw Lending Club CSV (1.6 GB, excluded from Git)
+        │  prepare_project_data.py
+        ▼
+50,000 Resolved Loans + 50,000 Non-Empty Notes (2007-06 → 2016-08)
+        │  Explicit Feature Whitelist + Chronological 60% / 15% / 25% Split
+        │  Train-Only OneHotEncoder & Median Imputation
+        ├──► Task A: Pricing Regression (Baseline, Linear, Tree, RF, Keras MLP, HGBR + Time-Decay)
+        ├──► Task B: Default Classification (Baseline, k-NN, HGBC + Validation Threshold Tuning)
+        ├──► Unsupervised Profiling (K-Means K=4 + Elbow/Silhouette + PCA 2D)
+        ├──► TF-IDF RAG Retrieval & Prompt Construction (50,081 docs + 0.20 Guard Audit)
+        └──► Responsible AI Audit (Data Chi-Square + Test-Set Model Fairness by Group)
+```
 
 ---
 
-### Phase 5: Unsupervised Risk Segmentation — K-Means & PCA (Week 10)
+## 2. Dataset, Leakage Prevention & Chronological Validation
 
-Clustered 75,000 borrowers (`K=3` via Elbow analysis) on 9 scaled continuous risk features (`log1p` income + 1st–99th percentile outlier clipping), hiding `loan_status` during fitting and revealing it strictly for external validation.
-
-| Cluster | Risk Persona                           | Share  | Real Default Rate | Avg Int. Rate | Median Income | Avg FICO | Avg Loan | Revol. Util. |
-| :-----: | :------------------------------------- | :----: | :---------------: | :-----------: | :-----------: | :------: | :------: | :----------: |
-|  **2**  | Prime / Low Risk                       | 26.27% |     **7.94%**     |     9.11%     |    $67,000    |  743.3   | $12,961  |    30.5%     |
-|  **1**  | Modest-Income / Mid-High Risk          | 41.94% |    **16.56%**     |    14.03%     |    $46,500    |  687.6   |  $9,236  |    62.5%     |
-|  **0**  | High-Income Over-Leveraged / High Risk | 31.79% |    **19.43%**     |    16.15%     |    $85,000    |  692.0   | $21,003  |    67.9%     |
-
-- **Key FinTech Insight:** Despite holding the highest median income ($85K), **Cluster 0 exhibits the highest default rate (19.43% — 2.45× Cluster 2)** due to heavy borrowing ($21K avg loan), high revolving credit utilization (67.9%), and elevated recent credit inquiries.
+* **Source:** Kaggle Lending Club Loan Data (`accepted_2007_to_2018Q4.csv`, sampled into `project_loans.csv` and `project_notes.csv` via `prepare_project_data.py`).
+* **Resolved-Loan Filter:** Restricted strictly to `Fully Paid` (**42,332**) and `Charged Off` (**7,668**) loans so active/current loans are never mislabeled as repaid.
+* **Chronological 3-Way Split (Past → Future):**
+  * **Train (60%):** `30,000` loans (`2007-06` to `2013-04`)
+  * **Validation (15%):** `7,500` loans (`2013-04` to `2013-09`) — used exclusively for model & threshold selection
+  * **Untouched Test (25%):** `12,500` loans (`2013-09` to `2016-08`, `15.77%` default rate) — evaluated once for final reporting
+* **Explicit Whitelisting & Defensive Assertions:**
+  * Post-loan variables (`total_pymnt`, `recoveries`, `out_prncp`, `last_pymnt_amnt`, etc.) and internal credit grades (`grade`, `sub_grade`) are explicitly blocked via a whitelist and runtime `assert` checks.
+  * **Task A (66 features):** 44 origination numeric/ratio features + 22 train-fitted one-hot features (`int_rate` and `installment` excluded).
+  * **Task B (68 features):** Task A features + approved loan terms (`int_rate`, `installment`) known at loan origination.
 
 ---
 
-## Upcoming Milestones (Weeks 11–14)
+## 3. Core Benchmark Results (Untouched Test Set, `n = 12,500`)
 
-- **Phase 6 (Weeks 11–12):** Deep Learning (Keras / TensorFlow MLP with Dropout, BatchNorm, EarlyStopping) to outperform the KNN classification baseline on `loan_status`.
-- **Phase 7 (Weeks 13–14):** Responsible AI audit (bias/fairness analysis, KVKK/GDPR & EU AI Act high-risk credit scoring compliance) and final presentation packaging.
+### Task A — Historical Interest Rate Prediction (`int_rate`, %)
 
-_Note: Large `.csv` and `.rar` files are excluded via `.gitignore`. Raw data is publicly available on Kaggle (Lending Club Loan Data)._
+> *Scientific Note:* Models estimate Lending Club's historical pricing behavior, not theoretically optimal economic interest rates.
+
+| Model | Val RMSE | Test RMSE | Test MAE | Test $R^2$ | Within $\pm 3$ pp |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| Baseline (Train Mean) | 4.84 | 4.43 | 3.49 | -0.028 | 48.5% |
+| Decision Tree (`max_depth=3`) | 3.43 | 3.35 | 2.65 | 0.414 | 63.0% |
+| Random Forest (`200 trees`) | 2.90 | 3.14 | 2.46 | 0.485 | 67.2% |
+| Keras Neural Network (`66→32→16→1`, 2,689 params) | 2.83 | 3.09 | 2.39 | 0.500 | 69.5% |
+| Linear Regression | 2.91 | 3.06 | 2.41 | 0.509 | 68.5% |
+| HGBR (Unweighted) | 2.62 | 2.98 | 2.35 | 0.534 | 69.5% |
+| HGBR + Time-Decay Weights *(Val Winner)* | **2.60** | 2.98 | 2.34 | 0.536 | 69.8% |
+| **Final Refit (`75% Train+Val` → Test)** | — | **2.76** | **2.16** | **0.602** | **73.3%** |
+
+* **Key Finding:** Time-decay weighting (`half_life = 2.5 years`) provided a small edge on validation (`2.62 → 2.60`), while refitting on the full `75%` window (adding recent `2013-04`–`2013-09` loans) drove the largest drop in Test RMSE (`2.98 → 2.76`, **−37.7%** vs. baseline).
+* **Behavioral Stress Test:** Synthetic Prime (`6.70%`, Alert), Average (`13.10%`, Normal 8–18% band), and Subprime (`23.18%`, Alert) profiles ordered monotonically as expected.
+* **Illustrative 8%–18% Guardrail Check:** Recall `0.52`, Precision `0.63` (`TP 1,853`, `FP 1,091`, `FN 1,690`).
+
+### Task B — Default Risk Detection (`Is_Default`)
+
+| Model / Operating Threshold | ROC-AUC | PR-AUC | Precision | Recall | F1 | FPR | Accuracy |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| Baseline (Always Fully Paid) | 0.500 | 0.158 | 0.00 | 0.00 | 0.00 | 0.00 | 0.842 |
+| k-NN (`k=15`, Week 7) | 0.611 | 0.216 | 0.40 | 0.02 | 0.03 | 0.00 | 0.841 |
+| HGBC (Default `thr=0.50`) | 0.705 | 0.297 | 0.50 | 0.00 | 0.00 | 0.00 | 0.842 |
+| **HGBC (Validation-Selected `thr=0.22`)** | **0.705** | **0.297** | **0.31** | **0.42** | **0.35** | **0.17** | **0.761** |
+| HGBC (High-Recall Sensitivity `thr=0.15`) | 0.705 | 0.297 | 0.25 | 0.67 | 0.37 | 0.37 | 0.636 |
+
+* **Fixing the Accuracy Trap:** At `thr=0.50`, HGBC catches only 3 of 1,971 defaults (`TP=3, FN=1,968`). Lowering the alert threshold to the validation-selected `0.22` catches **819 defaults (42% Recall)** with `17%` FPR (`FP=1,836`) for manual underwriting review. Moving to `0.15` captures **1,327 defaults (67% Recall)** at the cost of `3,901` false alerts (`37%` FPR).
+
+![Model Benchmark and Default Trade-off](final_acm465_comparison.png)
+
+---
+
+## 4. Diagnostics, Unsupervised Profiling, RAG & Responsible AI
+
+### Diagnostics & Deep Learning Check
+* **Final HGBR Diagnostics (`final_hgbr_diagnostics.png`):** Residual distribution is nearly centered (`Mean = -0.47 pp`, `SD = 2.71 pp`), with visible discrete rate-tier stripes and mild underprediction above 22%.
+* **Keras MLP (`final_mlp_loss_curve.png`):** `66→32→16→1` (`2,689` parameters), early-stopped at epoch 48/80 (best epoch **38**, train MSE `0.159` vs. val MSE `0.462`). The persistent train–validation gap reflects generalization limits and potential temporal shift across lending eras; tree boosting outperforms MLP on tabular thresholds (CNN intentionally omitted due to non-spatial tabular structure).
+
+| Final HGBR Diagnostics | Keras MLP Loss Curve |
+| :---: | :---: |
+| ![HGBR Diagnostics](final_hgbr_diagnostics.png) | ![MLP Loss Curve](final_mlp_loss_curve.png) |
+
+### Unsupervised Borrower Profiles (K-Means, `K=4`, Targets & Dates Hidden)
+* **Honest Separation Audit:** Elbow/Silhouette evaluation across `k=2..6` yields `Silhouette = 0.170` at `k=2` and **`0.089`** at `k=4`, while 2D PCA captures **31.0%** of variance (`PC1 19.3%`, `PC2 11.7%`). This confirms **weak geometric separation** in continuous financial space—clusters are useful descriptive risk groupings rather than sharply separated natural islands.
+* **Verified Cluster Medians (`final_pca_clusters.png`):**
+  * **Cluster 1 (`n=11,675`):** Med FICO `732`, Rev Util `27.4%`, Rate `9.71%`, Default **`10.2%`**
+  * **Cluster 2 (`n=6,435`):** Med FICO `707`, Income `$106.3k`, Total Bal `$298.9k`, Rate `12.85%`, Default **`11.6%`**
+  * **Cluster 3 (`n=10,537`):** Med FICO `687`, Open Acc `16`, Rate `14.33%`, Default **`19.7%`**
+  * **Cluster 4 (`n=21,353`):** Med FICO `687`, Rev Util `71.4%`, Rate `14.09%`, Default **`17.1%`**
+
+![PCA Clusters](final_pca_clusters.png)
+
+### TF-IDF RAG Retrieval & Failure Mode Analysis
+* **Knowledge Base:** `50,081` documents (`50,000` loan records with non-empty notes + `81` monthly portfolio summary logs; vocabulary `53,095` terms) with an enforced `0.20` cosine-similarity guard in `build_prompt()`.
+* **Documented Failure Modes:**
+  * *In-domain grounded query:* `"Why did borrowers take loans for medical bills or surgery?"` → **`0.445`** (`PASSES`)
+  * *Lexical-overlap traps:* `"Who is the CEO of Lending Club?"` → **`0.345`** and `"What will the price of Bitcoin be next month?"` → **`0.318`** both bypass `0.20` purely via shared tokens (`"Lending Club"`, `"price"`, `"month"`).
+  * *Zero-overlap guard verification:* `"Photosynthesis chlorophyll chloroplast?"` → **`0.000`** (`BLOCKED`, written to `prompt_blocked.txt`).
+  * *Typo blind spot:* **285** real borrower notes misspell `"interest"` as `"intrest"`, making them invisible to exact lexical search.
+
+### Responsible AI & Model-Level Fairness Audit
+* **Regulatory Context:** Credit scoring falls under **High-Risk AI** categories in the EU AI Act, requiring human oversight, bias monitoring, and documentation; real borrower notes must not be pasted into public LLM tools under KVKK/GDPR privacy boundaries.
+* **Data-Level Chi-Square Checks:**
+  * `home_ownership` vs. default: $\chi^2 = 49.44, \; p = 1.84 \times 10^{-11}$.
+  * `verification_status` vs. default: $\chi^2 = 217.22, \; p = 6.77 \times 10^{-48}$ (`Verified` `17.71%` vs. `Not Verified` `12.25%`). Verified loans also have much larger median amounts (`$17,000` vs. `$9,750`) and higher rates (`14.30%` vs. `12.12%`) — illustrating confounding and that **correlation does not imply causation**.
+* **Model-Level Fairness Audit on Untouched Test Set (`HGBC @ thr=0.22`):**
+
+| Group (`home_ownership`) | Test Loans | Actual Default % | Mean Pred Prob % | Alert Rate % | Recall % | FPR % |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `MORTGAGE` | 6,915 | 14.50% | 14.46% | 19.67% | 39.7% | 16.3% |
+| `OWN` | 1,200 | 16.75% | 16.06% | 25.00% | 44.8% | 21.0% |
+| `RENT` | 4,385 | 17.49% | 16.00% | 22.69% | 43.2% | 18.4% |
+
+---
+
+## 5. Repository Structure & Reproducibility
+
+```text
+├── final_project.py                      # Unified end-to-end submission script (generates all charts & prompts)
+├── environment.yml                       # Exact reproducible Conda/pip environment (Python 3.13.2)
+├── prepare_project_data.py               # Builds project_loans.csv & project_notes.csv from raw Lending Club CSV
+├── ACM465_Term_Project_Presentation.pdf  # 16:9 presentation slides (Turkish)
+├── final_acm465_comparison.png           # 300 DPI benchmark & default trade-off chart
+├── final_hgbr_diagnostics.png            # 300 DPI final HGBR actual vs predicted & residual plots
+├── final_mlp_loss_curve.png              # 300 DPI Keras MLP train vs validation loss curve
+├── final_pca_clusters.png                # 300 DPI K-Means K=4 PCA projection with legend
+├── .gitignore                            # Excludes large *.csv datasets
+└── README.md
+```
+
+### Quick Start
+
+```bash
+# 1. Create and activate the exact environment
+conda env create -f environment.yml
+conda activate acm465_fintech_credit_risk
+
+# 2. (Optional) Generate project_loans.csv & project_notes.csv from Kaggle's raw Lending Club CSV
+python prepare_project_data.py
+
+# 3. Run the complete pipeline and regenerate all 300-DPI figures & RAG prompts
+python final_project.py
+```
+
+---
+
+## 6. Key Limitations & Future Work
+
+* **Resolution Timing:** Exact loan payoff/charge-off dates are absent from the prepared CSV; real production systems require maturity-aligned vintages so training never uses outcomes unknown at scoring time.
+* **Probability Calibration:** Group-level mean predictions are close to observed rates, but formal calibration curves and Brier Score evaluation are left for future work.
+* **Semantic RAG:** Replacing lexical TF-IDF with dense embeddings and a guarded LLM verification layer is necessary to eliminate false-similarity bypasses and typo misses.
